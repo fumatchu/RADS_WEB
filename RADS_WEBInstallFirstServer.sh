@@ -432,8 +432,13 @@ configure_ntp() {
   section "NTP / Chrony"
   local log="$LOGDIR/ntp.log"; : > "$log"
   cp /etc/chrony.conf /etc/chrony.conf.bak 2>/dev/null || true
-  sed -i '/^\(server\|pool\)[[:space:]]/d' /etc/chrony.conf
+  # Re-runnable: drop every line this function writes before writing them again.
+  sed -i -E '/^(server|pool|allow|local stratum)[[:space:]]/d' /etc/chrony.conf
   echo "server ${NTP_SERVER} iburst" >> /etc/chrony.conf
+  # Public fallback: if the chosen upstream is unreachable, a DC must never end
+  # up following only its own clock ("local stratum 10" below would then serve
+  # that unsynced time to clients and other DCs; a 1h skew breaks Kerberos).
+  [[ "$NTP_SERVER" != *pool.ntp.org* ]] && echo "pool pool.ntp.org iburst" >> /etc/chrony.conf
   # AD DC should be authoritative for local clients
   local MY_IP; MY_IP=$(ip -4 route get 1.1.1.1 2>/dev/null | awk '/src/{for(i=1;i<=NF;i++) if($i=="src"){print $(i+1); exit}}')
   local MY_NET; MY_NET=$(ip -o -4 addr show "$INTERFACE" 2>/dev/null | awk '{print $4}' | head -n1)
@@ -1353,7 +1358,12 @@ Type=simple
 User=root
 Group=root
 WorkingDirectory=/opt/rads-web/api
-ExecStart=/usr/local/bin/uvicorn main:app --host 127.0.0.1 --port 8000
+ExecStart=/usr/local/bin/uvicorn main:app --host 127.0.0.1 --port 8000 --timeout-graceful-shutdown 5
+# Stop promptly: SSE update streams and the web terminal keep connections (and
+# interactive bash sessions, which ignore SIGTERM) open indefinitely, so without
+# these a restart waited out systemd's 90 s default before SIGKILL.
+KillMode=mixed
+TimeoutStopSec=15
 Restart=always
 RestartSec=5
 Environment=PYTHONUNBUFFERED=1
